@@ -4447,7 +4447,8 @@ const TEXT = {
   en: {clips:'Clips (2 s)', steps:'Steps', server:'Model and account', model:'Model server', other:'Another Hugging Face Space',
     token:'Hugging Face token (optional, more free minutes per day)', go:'Generate', stop:'Stop after this clip', download:'Download MP4',
     foot:'Videos come from ModelScope 1.7B running on a public Hugging Face Space. Model license: CC BY-NC (non-commercial).',
-    ready:'Ready.', empty:'Write a prompt.', noSpace:'Type the Space as user/name.',
+    ready:'Ready.', empty:'Write a prompt.', noSpace:'Type the Space as user/name, or pick ModelScope 1.7B above.',
+    serverSaid:'Server message:', quotaToken:'The server says the free GPU time ran out.', tokenOk:'Your token is valid.', tokenBad:"Hugging Face didn't accept your token. Copy it again, starting with hf_.",
     blocked:"Joe AI doesn't make sexual videos.", translating:'Translating to English…',
     sent:'Prompt', connecting:'Connecting to the model server…',
     noTranslate:'Translation failed, sending your text as written.', clip:'Clip', queue:'queue', working:'generating', waiting:'waiting', saving:'Making the MP4…', done:'Done. Seed',
@@ -4469,7 +4470,8 @@ const TEXT = {
   pt: {clips:'Clipes (2 s)', steps:'Passos', server:'Modelo e conta', model:'Servidor do modelo', other:'Outro Space do Hugging Face',
     token:'Token do Hugging Face (opcional, mais minutos grátis por dia)', go:'Gerar', stop:'Parar depois deste clipe', download:'Baixar MP4',
     foot:'Os vídeos vêm do ModelScope 1.7B rodando num Space público do Hugging Face. Licença do modelo: CC BY-NC (não comercial).',
-    ready:'Pronto.', empty:'Escreva um prompt.', noSpace:'Digite o Space como usuario/nome.',
+    ready:'Pronto.', empty:'Escreva um prompt.', noSpace:'Digite o Space como usuario/nome, ou escolha ModelScope 1.7B acima.',
+    serverSaid:'Mensagem do servidor:', quotaToken:'O servidor diz que o tempo grátis de GPU acabou.', tokenOk:'Seu token é válido.', tokenBad:'O Hugging Face não aceitou o seu token. Copie de novo, começando com hf_.',
     blocked:'O Joe AI não faz vídeos sexuais.', translating:'Traduzindo para inglês…',
     sent:'Prompt', connecting:'Conectando ao servidor do modelo…',
     noTranslate:'A tradução falhou, enviando o texto como está.', clip:'Clipe', queue:'fila', working:'gerando', waiting:'esperando', saving:'Criando o MP4…', done:'Pronto. Seed',
@@ -4878,17 +4880,24 @@ async function showSaved(){
 function explain(error){
   const message = String(error && error.message || error);
   if (error && error.horde) return 'AI Horde: ' + message;
-  if (/quota/i.test(message)) return t('quota');
+  if (/quota/i.test(message)) return t($('token').value.trim() ? 'quotaToken' : 'quota') + '\n' + t('serverSaid') + ' ' + message.replace(/<[^>]*>/g, '').slice(0, 300);
   if (error && error.empty) return t('noVideo') + (error.message ? '\n' + error.message : '');
   if (/fetch|network|could not resolve|metadata|config|connect|space/i.test(message)) return t('offline') + '\n' + message;
   return t('fail') + ': ' + message;
+}
+/* Only the answer's status is read: the body has the account's name and e-mail. */
+async function checkToken(token){
+  try {
+    const {ok, status} = await fetch('https://huggingface.co/api/whoami-v2', {headers: {Authorization: 'Bearer ' + token}});
+    return ok ? 'tokenOk' : status === 401 ? 'tokenBad' : '';
+  } catch { return ''; }
 }
 async function generate(){
   let text = $('prompt').value.trim();
   const useHorde = $('model').value === 'horde';
   const space = $('model').value === 'custom' ? $('space').value.trim() : $('model').value;
   if (!text) return say(t('empty'), true);
-  if (!space) return say(t('noSpace'), true);
+  if (!useHorde && !space.includes('/')) return say(t('noSpace'), true);
   if (isBlocked(text)) return say(t('blocked'), true);
 
   busy = true; stopAsked = false;
@@ -4950,7 +4959,11 @@ async function generate(){
     }
   } catch (error) { problem = error; console.error(error); }
 
-  if (problem) say(explain(problem) + (frames.length ? '\n' + t('partial') : ''), true);
+  if (problem) {
+    const token = $('token').value.trim();
+    const state = !useHorde && token && /quota/i.test(problem.message) ? await checkToken(token) : '';
+    say(explain(problem) + (state ? '\n' + t(state) : '') + (frames.length ? '\n' + t('partial') : ''), true);
+  }
   else say(`${t('done')}: ${firstSeed}\n${t('sent')}: ${text}` + (kept ? '' : '\n' + t('noSave')));
   busy = false; $('go').disabled = false; $('stop').hidden = true; $('bar').hidden = true;
 }
