@@ -30,6 +30,7 @@ header img{height:46px;width:auto}
 h1{position:absolute;left:-999px}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:12px}
 label,.lab{display:block;font-size:13px;color:var(--dim);margin-bottom:4px}
+#horde-box a{display:inline-block;margin-top:6px;color:var(--ink)}
 textarea,input,select{width:100%;font:inherit;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:8px;padding:9px 10px}
 textarea{resize:vertical;min-height:76px}
 .seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
@@ -102,6 +103,11 @@ footer{font-size:12px;color:var(--dim);grid-column:1/-1}
     <div id="token-box">
       <label for="token" data-t="token">Hugging Face token (optional, more free minutes per day)</label>
       <input id="token" type="password" autocomplete="off" placeholder="hf_…">
+    </div>
+    <div id="horde-box" hidden>
+      <label for="hkey" data-t="hkey">AI Horde key (optional, shorter queue)</label>
+      <input id="hkey" type="password" autocomplete="off">
+      <a href="https://aihorde.net/register" target="_blank" rel="noopener" data-t="hget">Get a free key</a>
     </div>
   </details>
   <button type="button" class="go" id="go" data-t="go">Generate</button>
@@ -4464,7 +4470,9 @@ const TEXT = {
     horde:'AI Horde (images, no daily limit)', sending:'sending image', images:'images',
     hordeFoot:"AI Horde: volunteers' computers make the images and Joe joins them into a video. Without an account, what you generate may be shared publicly.",
     hordeNone:'No volunteer computer can do this right now. Try again later or pick another model.',
-    hordeFault:'The generation failed. Try again.', hordeSlow:'The queue is too slow right now. Try again later.',
+    hordeFault:'The generation failed. Try again.', hordeSlow:'No computer took the request in time: the queue is too long. A free AI Horde key makes it shorter.',
+    hkey:'AI Horde key (optional, shorter queue)', hget:'Get a free key', hkeyBad:'AI Horde did not accept this key. Fix it or leave the field empty.',
+    eta:'wait', fewer:'Only some images arrived in time, so the video moves less.',
     hordeCensored:'The filter blocked the images. Try another prompt.', hordeOffline:"Couldn't connect. Check the internet and try again.",
     nomatch:"This Space doesn't offer a text-to-video function Joe can call.", fail:'Error', noVideo:'The video server finished without sending a video. Try again later (it may be the daily free GPU limit).', example:'a man eating spaghetti'},
   pt: {clips:'Clipes (2 s)', steps:'Passos', server:'Modelo e conta', model:'Servidor do modelo', other:'Outro Space do Hugging Face',
@@ -4487,7 +4495,9 @@ const TEXT = {
     horde:'AI Horde (imagens, sem limite por dia)', sending:'enviando imagem', images:'imagens',
     hordeFoot:'AI Horde: computadores de voluntários fazem as imagens e o Joe junta em vídeo. Sem conta, o que você gerar pode ser compartilhado publicamente.',
     hordeNone:'Nenhum computador voluntário consegue fazer isso agora. Tente mais tarde ou escolha outro modelo.',
-    hordeFault:'A geração falhou. Tente de novo.', hordeSlow:'A fila está lenta demais agora. Tente mais tarde.',
+    hordeFault:'A geração falhou. Tente de novo.', hordeSlow:'Nenhum computador pegou o pedido a tempo: a fila está grande demais. Uma chave grátis do AI Horde encurta a fila.',
+    hkey:'Chave do AI Horde (opcional, fila mais curta)', hget:'Criar chave grátis', hkeyBad:'O AI Horde não aceitou essa chave. Corrija ou deixe o campo vazio.',
+    eta:'espera', fewer:'Só parte das imagens chegou a tempo, então o vídeo se mexe menos.',
     hordeCensored:'O filtro bloqueou as imagens. Tente outro prompt.', hordeOffline:'Não deu para conectar. Confira a internet e tente de novo.',
     nomatch:'Esse Space não tem uma função de texto para vídeo que o Joe saiba chamar.', fail:'Erro', noVideo:'O servidor de vídeo terminou sem mandar o vídeo. Tente de novo mais tarde (pode ser o limite grátis de GPU do dia).', example:'um homem comendo espaguete'}
 };
@@ -4597,12 +4607,12 @@ async function runClip(app, endpoint, values, label){
 /* It has no video model, so each 2 s clip is 8 images: same seed, one more step each time. With the
    ancestral sampler that keeps the scene and changes the details, which gives the wobbly motion. */
 const HORDE = 'https://aihorde.net/api/v2';
-const HORDE_HEADERS = {'Content-Type': 'application/json', apikey: '0000000000', 'Client-Agent': 'JoeAI:1.0:joestrawberry2.github.io'};
-const HORDE_KEYS = 8, HORDE_SIDE = 512, HORDE_PATIENCE = 10 * 60e3;
+const hordeHeaders = () => ({'Content-Type': 'application/json', apikey: $('hkey').value.trim() || '0000000000', 'Client-Agent': 'JoeAI:1.0:joestrawberry2.github.io'});
+const HORDE_KEYS = 8, HORDE_SIDE = 512, HORDE_PATIENCE = 21 * 60e3;
 const HORDE_MODELS = ['stable_diffusion', 'Deliberate', 'Dreamshaper', 'Realistic Vision'];
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const hordeError = message => Object.assign(new Error(message), {horde: true});
-let hordeLast = 0;
+let hordeLast = 0, hordeShort = false;
 
 /* One request at a time, about one per second; waits and retries when told to slow down. */
 async function hordeCall(path, options = {}){
@@ -4610,21 +4620,24 @@ async function hordeCall(path, options = {}){
     await sleep(Math.max(0, hordeLast + 1100 - Date.now()));
     hordeLast = Date.now();
     let response;
-    try { response = await fetch(HORDE + path, {...options, headers: HORDE_HEADERS}); }
+    try { response = await fetch(HORDE + path, {...options, headers: hordeHeaders()}); }
     catch { throw hordeError(t('hordeOffline')); }
     if (response.status === 429 && attempt < 5) { await sleep(3000); continue; }
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw hordeError(data.message || 'HTTP ' + response.status);
+    if (!response.ok) throw Object.assign(hordeError(response.status === 401 ? t('hkeyBad') : data.message || 'HTTP ' + response.status), {status: response.status});
     return data;
   }
 }
 /* All images of a video must come from the same model, so pick one that has a computer online. */
 async function hordeModel(){
   const online = await hordeCall('/status/models?type=image');
-  return HORDE_MODELS.find(name => Array.isArray(online) && online.some(m => m.name === name && m.count > 0)) || HORDE_MODELS[0];
+  const able = (Array.isArray(online) ? online : []).filter(m => HORDE_MODELS.includes(m.name) && m.count > 0);
+  able.sort((a, b) => (a.eta ?? Infinity) - (b.eta ?? Infinity) || b.count - a.count);
+  return able[0]?.name || HORDE_MODELS[0];
 }
 async function hordeClip(model, prompt, seed, steps, label, progress){
   const jobs = [];
+  let censored = 0;
   try {
     for (let i = 0; i < HORDE_KEYS; i++) {
       say(`${label} | ${t('sending')} ${i + 1}/${HORDE_KEYS}`);
@@ -4636,29 +4649,34 @@ async function hordeClip(model, prompt, seed, steps, label, progress){
       jobs.push({id, done: false, image: null});
     }
     const deadline = Date.now() + HORDE_PATIENCE;
-    let ready = 0;
-    while (ready < HORDE_KEYS) {
+    while (jobs.some(j => !j.done)) {
       for (const job of jobs.filter(j => !j.done)) {
-        const check = await hordeCall('/generate/check/' + job.id);
-        if (check.faulted) throw hordeError(t('hordeFault'));
-        if (check.is_possible === false) throw hordeError(t('hordeNone'));
-        if (check.done) {
-          const result = ((await hordeCall('/generate/status/' + job.id)).generations || [])[0];
-          job.done = true; ready++;
-          if (result && !result.censored) {
-            const source = /^https?:/.test(result.img) ? result.img : 'data:image/webp;base64,' + result.img;
-            job.image = await createImageBitmap(await (await fetch(source)).blob());
-            if (!frames.length) render(job.image);
+        try {
+          const check = await hordeCall('/generate/check/' + job.id);
+          if (check.faulted) throw hordeError(t('hordeFault'));
+          if (check.is_possible === false) throw hordeError(t('hordeNone'));
+          if (check.done) {
+            const result = ((await hordeCall('/generate/status/' + job.id)).generations || [])[0];
+            job.done = true;
+            if (result && result.censored) censored++;
+            else if (result) {
+              const source = /^https?:/.test(result.img) ? result.img : 'data:image/webp;base64,' + result.img;
+              job.image = await createImageBitmap(await (await fetch(source)).blob());
+              if (!frames.length) render(job.image);
+            }
           }
-          progress(ready / HORDE_KEYS);
+          const parts = [label, `${t('images')} ${jobs.filter(j => j.image).length}/${HORDE_KEYS}`];
+          if (!check.done && check.queue_position > 0) parts.push(`${t('queue')} ${check.queue_position}`);
+          if (!check.done && check.wait_time > 0) parts.push(`${t('eta')} ~${check.wait_time < 90 ? check.wait_time + ' s' : Math.round(check.wait_time / 60) + ' min'}`);
+          say(parts.join(' | '));
+        } catch (error) {
+          if (error.status !== 404) throw error;
+          job.done = true; /* dropped by the Horde: no computer took it in time */
         }
-        const parts = [label, `${t('images')} ${ready}/${HORDE_KEYS}`];
-        if (!check.done && check.queue_position > 0) parts.push(`${t('queue')} ${check.queue_position}`);
-        if (!check.done && check.wait_time > 0) parts.push(`eta ${check.wait_time}s`);
-        say(parts.join(' | '));
+        progress(jobs.filter(j => j.done).length / HORDE_KEYS);
       }
-      if (ready < HORDE_KEYS) {
-        if (Date.now() > deadline) throw hordeError(t('hordeSlow'));
+      if (jobs.some(j => !j.done)) {
+        if (Date.now() > deadline) break;
         await sleep(2000);
       }
     }
@@ -4667,7 +4685,8 @@ async function hordeClip(model, prompt, seed, steps, label, progress){
     for (const job of jobs.filter(j => !j.done)) hordeCall('/generate/status/' + job.id, {method: 'DELETE'}).catch(() => {});
   }
   const images = jobs.map(j => j.image).filter(Boolean);
-  if (!images.length) throw hordeError(t('hordeCensored'));
+  if (!images.length) throw hordeError(t(censored ? 'hordeCensored' : 'hordeSlow'));
+  if (images.length + censored < HORDE_KEYS) hordeShort = true;
   return between(images);
 }
 /* 16 frames from the images: each one, then a half-way blend with the next, with a slow zoom. */
@@ -4676,7 +4695,7 @@ async function between(images){
   canvas.width = canvas.height = HORDE_SIDE;
   const paint = canvas.getContext('2d'), out = [];
   for (let f = 0; f < FRAMES; f++) {
-    const at = Math.min(f / 2, images.length - 1), first = Math.floor(at), next = Math.min(first + 1, images.length - 1);
+    const at = Math.min(f * images.length / FRAMES, images.length - 1), first = Math.floor(at), next = Math.min(first + 1, images.length - 1);
     const size = HORDE_SIDE * (1 + 0.08 * f / (FRAMES - 1)), corner = (HORDE_SIDE - size) / 2;
     paint.globalAlpha = 1; paint.drawImage(images[first], corner, corner, size, size);
     paint.globalAlpha = at - first; paint.drawImage(images[next], corner, corner, size, size);
@@ -4900,7 +4919,7 @@ async function generate(){
   if (!useHorde && !space.includes('/')) return say(t('noSpace'), true);
   if (isBlocked(text)) return say(t('blocked'), true);
 
-  busy = true; stopAsked = false;
+  busy = true; stopAsked = false; hordeShort = false;
   $('go').disabled = true; $('stop').hidden = false; $('download').hidden = true; $('result').hidden = true; view.hidden = false;
   $('bar').hidden = false; $('bar').value = 0;
   frames = []; idle();
@@ -4964,7 +4983,7 @@ async function generate(){
     const state = !useHorde && token && /quota/i.test(problem.message) ? await checkToken(token) : '';
     say(explain(problem) + (state ? '\n' + t(state) : '') + (frames.length ? '\n' + t('partial') : ''), true);
   }
-  else say(`${t('done')}: ${firstSeed}\n${t('sent')}: ${text}` + (kept ? '' : '\n' + t('noSave')));
+  else say(`${t('done')}: ${firstSeed}\n${t('sent')}: ${text}` + (hordeShort ? '\n' + t('fewer') : '') + (kept ? '' : '\n' + t('noSave')));
   busy = false; $('go').disabled = false; $('stop').hidden = true; $('bar').hidden = true;
 }
 
@@ -4975,11 +4994,14 @@ $('model').onchange = () => {
   const useHorde = $('model').value === 'horde';
   $('custom-box').hidden = $('model').value !== 'custom';
   $('token-box').hidden = useHorde;
+  $('horde-box').hidden = !useHorde;
   $('foot').dataset.t = useHorde ? 'hordeFoot' : 'foot';
   $('foot').textContent = useHorde ? t('hordeFoot') : t('foot');
 };
 $('token').value = store.get('joeai_token');
 $('token').onchange = () => store.set('joeai_token', $('token').value.trim());
+$('hkey').value = store.get('joeai_hkey');
+$('hkey').onchange = () => store.set('joeai_hkey', $('hkey').value.trim());
 $('go').onclick = generate;
 $('stop').onclick = () => { stopAsked = true; $('stop').hidden = true; };
 mark.decode().then(idle);
